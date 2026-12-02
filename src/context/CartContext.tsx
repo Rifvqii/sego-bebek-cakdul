@@ -36,7 +36,20 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       const stored = localStorage.getItem(CART_STORAGE_KEY);
       if (stored) {
-        setItems(JSON.parse(stored));
+        const parsed: unknown = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          const validItems = parsed.filter(
+            (i): i is CartItem =>
+              typeof i === "object" &&
+              i !== null &&
+              typeof (i as CartItem).id === "string" &&
+              typeof (i as CartItem).name === "string" &&
+              typeof (i as CartItem).price === "number" &&
+              typeof (i as CartItem).qty === "number" &&
+              (i as CartItem).qty > 0
+          );
+          setItems(validItems);
+        }
       }
     } catch (e) {
       console.error("Failed to read cart from localStorage:", e);

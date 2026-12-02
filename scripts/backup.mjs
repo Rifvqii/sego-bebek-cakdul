@@ -1,6 +1,8 @@
 /**
  * Sego Bebek Cak Dul - Database Backup Script
- * 
+ * Supports PostgreSQL / Supabase (pg_dump via DIRECT_URL or DATABASE_URL)
+ * and legacy MySQL (mysqldump) safely using environment variables instead of CLI password flags.
+ *
  * Usage:
  *   npm run db:backup
  *   node scripts/backup.mjs
@@ -15,7 +17,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
 
-// 1. Load Environment Variables from .env
 function loadEnv() {
   const envPath = path.join(rootDir, ".env");
   if (!fs.existsSync(envPath)) return;
@@ -42,92 +43,116 @@ function loadEnv() {
 
 loadEnv();
 
-// 2. Parse DATABASE_URL
-// Format: mysql://USER:PASSWORD@HOST:PORT/DATABASE
-const dbUrl = process.env.DATABASE_URL || "mysql://root:@127.0.0.1:3306/sego_bebek_cak_dul";
-let dbUser = "root";
-let dbPass = "";
-let dbHost = "127.0.0.1";
-let dbPort = "3306";
-let dbName = "sego_bebek_cak_dul";
+// Prefer DIRECT_URL for Supabase PostgreSQL (pg_dump requires direct/session connection, not PgBouncer transaction pooler)
+const rawDbUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || "";
+if (!rawDbUrl) {
+  console.error("❌ [GAGAL] DIRECT_URL atau DATABASE_URL belum dikonfigurasi di .env");
+  process.exit(1);
+}
 
+let parsed;
 try {
-  const parsed = new URL(dbUrl);
-  dbUser = parsed.username || "root";
-  dbPass = parsed.password || "";
-  dbHost = parsed.hostname || "127.0.0.1";
-  dbPort = parsed.port || "3306";
-  dbName = parsed.pathname.replace(/^\//, "") || "sego_bebek_cak_dul";
+  parsed = new URL(rawDbUrl);
 } catch {
-  console.warn("⚠️  Gagal mem-parsing DATABASE_URL secara URL standar, menggunakan default fallback.");
+  console.error("❌ [GAGAL] Format DIRECT_URL / DATABASE_URL tidak valid.");
+  process.exit(1);
 }
 
-// 3. Locate mysqldump.exe
-function findMysqldumpPath() {
-  // Check explicit override
-  if (process.env.MYSQLDUMP_PATH && fs.existsSync(process.env.MYSQLDUMP_PATH)) {
-    return process.env.MYSQLDUMP_PATH;
-  }
+const protocol = parsed.protocol.toLowerCase();
+const isPostgres = protocol === "postgresql:" || protocol === "postgres:";
+const isMysql = protocol === "mysql:";
 
-  // Check common Laragon paths
-  const laragonMysqlBase = "C:\\laragon\\bin\\mysql";
-  if (fs.existsSync(laragonMysqlBase)) {
-    const dirs = fs.readdirSync(laragonMysqlBase);
-    for (const d of dirs) {
-      const candidate = path.join(laragonMysqlBase, d, "bin", "mysqldump.exe");
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
-    }
-  }
-
-  // Fallback to command in system PATH
-  return "mysqldump";
+if (!isPostgres && !isMysql) {
+  console.error(`❌ [GAGAL] Protokol database tidak didukung: ${protocol}`);
+  process.exit(1);
 }
 
-const mysqldumpExe = findMysqldumpPath();
-console.log(`[BACKUP] Menggunakan binary: ${mysqldumpExe}`);
+const dbUser = decodeURIComponent(parsed.username || (isPostgres ? "postgres" : "root"));
+const dbPass = decodeURIComponent(parsed.password || "");
+const dbHost = parsed.hostname || "127.0.0.1";
+const dbPort = parsed.port || (isPostgres ? "5432" : "3306");
+const dbName = parsed.pathname.replace(/^\//, "") || "postgres";
 
-// 4. Ensure backups folder exists
 const backupDir = path.join(rootDir, "backups");
 if (!fs.existsSync(backupDir)) {
   fs.mkdirSync(backupDir, { recursive: true });
 }
 
-// 5. Generate formatted backup filename: sego_bebek_cak_dul_YYYY-MM-DD_HH-mm.sql
 const now = new Date();
-const year = now.getFullYear();
-const month = String(now.getMonth() + 1).padStart(2, "0");
-const day = String(now.getDate()).padStart(2, "0");
-const hours = String(now.getHours()).padStart(2, "0");
-const minutes = String(now.getMinutes()).padStart(2, "0");
-
-const filename = `${dbName}_${year}-${month}-${day}_${hours}-${minutes}.sql`;
+const pad = (n) => String(n).padStart(2, "0");
+const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
+const filename = `${dbName}_${timestamp}.sql`;
 const destination = path.join(backupDir, filename);
 
-console.log(`[BACKUP] Memulai pencadangan database '${dbName}' ke:`);
-console.log(`         ${destination}`);
-
-// 6. Build mysqldump arguments
-const args = [
-  `-h${dbHost}`,
-  `-P${dbPort}`,
-  `-u${dbUser}`,
-  "--default-character-set=utf8mb4",
-  "--single-transaction",
-  "--routines",
-  "--triggers",
-];
-
-if (dbPass) {
-  args.push(`-p${dbPass}`);
+function findMysqldumpPath() {
+  if (process.env.MYSQLDUMP_PATH && fs.existsSync(process.env.MYSQLDUMP_PATH)) {
+    return process.env.MYSQLDUMP_PATH;
+  }
+  const laragonMysqlBase = "C:\\laragon\\bin\\mysql";
+  if (fs.existsSync(laragonMysqlBase)) {
+    for (const d of fs.readdirSync(laragonMysqlBase)) {
+      const candidate = path.join(laragonMysqlBase, d, "bin", "mysqldump.exe");
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return "mysqldump";
 }
 
-args.push(dbName);
+function findPgDumpPath() {
+  if (process.env.PG_DUMP_PATH && fs.existsSync(process.env.PG_DUMP_PATH)) {
+    return process.env.PG_DUMP_PATH;
+  }
+  return "pg_dump";
+}
 
-// 7. Execute mysqldump
+let binary;
+let args;
+const childEnv = { ...process.env };
+
+if (isPostgres) {
+  binary = findPgDumpPath();
+  if (dbPass) {
+    childEnv.PGPASSWORD = dbPass;
+  }
+  args = [
+    "-h",
+    dbHost,
+    "-p",
+    dbPort,
+    "-U",
+    dbUser,
+    "-d",
+    dbName,
+    "--no-owner",
+    "--no-privileges",
+    "--format=plain",
+  ];
+} else {
+  binary = findMysqldumpPath();
+  if (dbPass) {
+    childEnv.MYSQL_PWD = dbPass;
+  }
+  args = [
+    `-h${dbHost}`,
+    `-P${dbPort}`,
+    `-u${dbUser}`,
+    "--default-character-set=utf8mb4",
+    "--single-transaction",
+    "--routines",
+    "--triggers",
+    dbName,
+  ];
+}
+
+console.log(`[BACKUP] Mode: ${isPostgres ? "PostgreSQL / Supabase" : "MySQL (Legacy)"}`);
+console.log(`[BACKUP] Menggunakan binary: ${binary}`);
+console.log(`[BACKUP] Target berkas: ${destination}`);
+
 const outStream = fs.createWriteStream(destination, { flags: "w", encoding: "utf8" });
-const child = spawn(mysqldumpExe, args, { stdio: ["ignore", "pipe", "pipe"] });
+const child = spawn(binary, args, {
+  stdio: ["ignore", "pipe", "pipe"],
+  env: childEnv,
+});
 
 child.stdout.pipe(outStream);
 
@@ -143,11 +168,10 @@ child.on("close", (code) => {
     const sizeKb = (stats.size / 1024).toFixed(2);
     console.log(`✅ [BERHASIL] Pencadangan selesai! Ukuran file: ${sizeKb} KB`);
   } else {
-    console.error(`❌ [GAGAL] mysqldump keluar dengan kode error ${code}`);
+    console.error(`❌ [GAGAL] ${binary} keluar dengan kode error ${code}`);
     if (stderrBuffer) {
-      console.error("Detail error mysqldump:", stderrBuffer);
+      console.error("Detail error:", stderrBuffer);
     }
-    // Delete incomplete file if empty
     if (fs.existsSync(destination) && fs.statSync(destination).size === 0) {
       fs.unlinkSync(destination);
     }
@@ -157,6 +181,11 @@ child.on("close", (code) => {
 
 child.on("error", (err) => {
   outStream.close();
-  console.error(`❌ [GAGAL] Tidak dapat mengeksekusi '${mysqldumpExe}':`, err.message);
+  console.error(`❌ [GAGAL] Tidak dapat mengeksekusi '${binary}':`, err.message);
+  if (isPostgres) {
+    console.error(
+      "Pastikan PostgreSQL Client Tools (pg_dump) terpasang di PATH atau set PG_DUMP_PATH di .env."
+    );
+  }
   process.exit(1);
 });

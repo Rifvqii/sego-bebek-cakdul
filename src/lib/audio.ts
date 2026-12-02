@@ -1,12 +1,17 @@
+interface WindowWithWebkitAudio extends Window {
+  webkitAudioContext?: typeof AudioContext;
+}
+
 /**
- * Web Audio API synthesized notification alert sound
- * Plays a double-ding chime for new orders and validations
+ * Web Audio API synthesized notification alert sound.
+ * Closes the AudioContext after playback finishes to avoid hitting browser context limits.
  */
 export function playOrderAlertSound() {
   if (typeof window === "undefined") return;
 
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext || (window as WindowWithWebkitAudio).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
@@ -23,7 +28,7 @@ export function playOrderAlertSound() {
     osc1.start(ctx.currentTime);
     osc1.stop(ctx.currentTime + 0.4);
 
-    // Second chime (melodic lower tone)
+    // Second chime (melodic tone)
     const osc2 = ctx.createOscillator();
     const gain2 = ctx.createGain();
     osc2.type = "sine";
@@ -34,6 +39,10 @@ export function playOrderAlertSound() {
     gain2.connect(ctx.destination);
     osc2.start(ctx.currentTime + 0.15);
     osc2.stop(ctx.currentTime + 0.6);
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 750);
   } catch (e) {
     console.warn("Unable to play Web Audio alert:", e);
   }

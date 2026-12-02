@@ -3,15 +3,18 @@ import prisma from "@/lib/db";
 import bcrypt from "bcryptjs";
 
 describe("Admin Authentication & Database Integration", () => {
-  it("has seeded admin user in MySQL database", async () => {
+  it("has seeded admin user in database", async () => {
+    const adminEmail = (process.env.ADMIN_EMAIL || "admin@example.com").toLowerCase();
+    const adminPassword = process.env.ADMIN_PASSWORD || "adminpassword123";
+
     const admin = await prisma.user.findUnique({
-      where: { email: "admin@example.com" },
+      where: { email: adminEmail },
     });
 
     expect(admin).not.toBeNull();
     expect(admin?.name).toBe("Admin Cak Dul");
 
-    const isMatch = await bcrypt.compare("adminpassword123", admin!.passwordHash);
+    const isMatch = await bcrypt.compare(adminPassword, admin!.passwordHash);
     expect(isMatch).toBe(true);
   });
 

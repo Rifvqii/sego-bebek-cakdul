@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import prisma from "@/lib/db";
 import bcrypt from "bcryptjs";
 import { normalizePhone } from "@/lib/format";
@@ -20,7 +21,7 @@ export interface VerifyOtpResult {
 }
 
 /**
- * Generate a 6-digit OTP code, hash it, save to DB, and send via NotificationProvider
+ * Generate a cryptographically secure 6-digit OTP code, hash it, save to DB, and send via NotificationProvider
  */
 export async function generateAndSendOtp(
   rawPhone: string,
@@ -39,9 +40,8 @@ export async function generateAndSendOtp(
     throw new Error("Untuk nomor ini, mohon gunakan metode pembayaran QRIS.");
   }
 
-  // Generate 6 digit numeric code
-  const codeNumber = Math.floor(100000 + Math.random() * 900000);
-  const codeStr = codeNumber.toString();
+  // Cryptographically secure 6-digit code
+  const codeStr = crypto.randomInt(100000, 1000000).toString();
 
   // Hash code
   const codeHash = await bcrypt.hash(codeStr, 10);
@@ -73,7 +73,9 @@ export async function generateAndSendOtp(
     otpCode: codeStr,
   });
 
-  console.log(`[OTP GENERATED] Phone: ${phone} | Code: ${codeStr} | Expires in: ${OTP_EXPIRY_MINUTES}m`);
+  if (process.env.NODE_ENV !== "production") {
+    console.log(`[OTP GENERATED] Phone: ${phone} | Code: ${codeStr} | Expires in: ${OTP_EXPIRY_MINUTES}m`);
+  }
 
   return {
     success: true,
@@ -84,7 +86,7 @@ export async function generateAndSendOtp(
 }
 
 /**
- * Verify customer-entered 6-digit OTP against database hash
+ * Verify customer-entered 6-digit OTP against database hash with atomic attempt reservation
  */
 export async function verifyOtp(rawPhone: string, inputCode: string): Promise<VerifyOtpResult> {
   const phone = normalizePhone(rawPhone);
@@ -112,10 +114,21 @@ export async function verifyOtp(rawPhone: string, inputCode: string): Promise<Ve
     throw new Error("Kode verifikasi telah kedaluwarsa. Silakan minta kode baru.");
   }
 
-  // Check attempts limit
-  if (record.attempts >= MAX_OTP_ATTEMPTS) {
+  // Atomically reserve an attempt slot before bcrypt.compare to prevent parallel brute-force race
+  const reserved = await prisma.otpCode.updateMany({
+    where: {
+      phone,
+      attempts: { lt: MAX_OTP_ATTEMPTS },
+      expiresAt: { gte: now },
+    },
+    data: {
+      attempts: { increment: 1 },
+    },
+  });
+
+  if (reserved.count === 0) {
     throw new Error(
-      `Batas percobaan kode OTP (${MAX_OTP_ATTEMPTS}x) telah terlampaui. Silakan minta kode baru.`
+      `Batas percobaan kode OTP (${MAX_OTP_ATTEMPTS}x) telah terlampaui atau kode kedaluwarsa. Silakan minta kode baru.`
     );
   }
 
@@ -123,12 +136,8 @@ export async function verifyOtp(rawPhone: string, inputCode: string): Promise<Ve
   const isValid = await bcrypt.compare(cleanCode, record.codeHash);
 
   if (!isValid) {
-    await prisma.otpCode.update({
-      where: { phone },
-      data: { attempts: { increment: 1 } },
-    });
-
-    const remaining = MAX_OTP_ATTEMPTS - (record.attempts + 1);
+    const updated = await prisma.otpCode.findUnique({ where: { phone }, select: { attempts: true } });
+    const remaining = Math.max(0, MAX_OTP_ATTEMPTS - (updated?.attempts ?? MAX_OTP_ATTEMPTS));
     throw new Error(
       remaining > 0
         ? `Kode OTP salah. Sisa kesempatan mencoba: ${remaining} kali.`

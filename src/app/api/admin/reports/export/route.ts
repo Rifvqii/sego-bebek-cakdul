@@ -1,21 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
-import { OrderStatus, PaymentMethod } from "@prisma/client";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 import { getTodayWibDateString, formatWibTime } from "@/lib/time";
+import { escapeCsvCell, parseDateParam } from "@/lib/validation";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const { searchParams } = new URL(req.url);
-    const date = searchParams.get("date") || getTodayWibDateString();
+    const date = parseDateParam(searchParams.get("date"), getTodayWibDateString());
 
     const orders = await prisma.order.findMany({
       where: { codeDate: date },
@@ -23,14 +20,28 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: "asc" },
     });
 
-    const completed = orders.filter((o) => o.status === OrderStatus.COMPLETED);
-
-    // Build CSV content
+    // Build sanitized CSV content (protects against Excel/Sheets CSV Formula Injection)
     const csvRows: string[] = [];
-    csvRows.push(`"REKAP PENJUALAN SEGO BEBEK CAK DUL"`);
-    csvRows.push(`"Tanggal","${date}"`);
+    csvRows.push(escapeCsvCell("REKAP PENJUALAN SEGO BEBEK CAK DUL"));
+    csvRows.push(`${escapeCsvCell("Tanggal")},${escapeCsvCell(date)}`);
     csvRows.push("");
-    csvRows.push(`"Kode Pesanan","Nama Pelanggan","No WhatsApp","Metode Bayar","Status","Subtotal","Kode Unik","Total Bayar","Waktu Ambil (Slot)","Waktu Selesai","Menu Dipesan"`);
+    csvRows.push(
+      [
+        "Kode Pesanan",
+        "Nama Pelanggan",
+        "No WhatsApp",
+        "Metode Bayar",
+        "Status",
+        "Subtotal",
+        "Kode Unik",
+        "Total Bayar",
+        "Waktu Ambil (Slot)",
+        "Waktu Selesai",
+        "Menu Dipesan",
+      ]
+        .map(escapeCsvCell)
+        .join(",")
+    );
 
     for (const o of orders) {
       const menuList = o.items.map((i) => `${i.qty}x ${i.nameSnap}`).join("; ");
@@ -38,7 +49,21 @@ export async function GET(req: NextRequest) {
       const completedStr = o.completedAt ? formatWibTime(o.completedAt) : "-";
 
       csvRows.push(
-        `"${o.code}","${o.customerName}","${o.customerPhone}","${o.paymentMethod}","${o.status}","${o.subtotal}","${o.uniqueCode}","${o.totalAmount}","${slotStr}","${completedStr}","${menuList.replace(/"/g, '""')}"`
+        [
+          o.code,
+          o.customerName,
+          o.customerPhone,
+          o.paymentMethod,
+          o.status,
+          o.subtotal,
+          o.uniqueCode,
+          o.totalAmount,
+          slotStr,
+          completedStr,
+          menuList,
+        ]
+          .map(escapeCsvCell)
+          .join(",")
       );
     }
 
@@ -49,6 +74,7 @@ export async function GET(req: NextRequest) {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="rekap-cak-dul-${date}.csv"`,
+        "Cache-Control": "no-store",
       },
     });
   } catch (error) {

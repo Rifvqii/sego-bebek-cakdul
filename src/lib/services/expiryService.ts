@@ -9,7 +9,6 @@ import { sendNotification } from "@/lib/services/notificationService";
 export async function processExpiredOrders(): Promise<{ expiredCount: number }> {
   const now = new Date();
 
-  // Find candidates
   const overdueOrders = await prisma.order.findMany({
     where: {
       status: {
@@ -37,7 +36,7 @@ export async function processExpiredOrders(): Promise<{ expiredCount: number }> 
 
   for (const order of overdueOrders) {
     try {
-      await prisma.$transaction(async (tx) => {
+      const transitioned = await prisma.$transaction(async (tx) => {
         // Atomic status transition
         const result = await tx.order.updateMany({
           where: {
@@ -50,7 +49,7 @@ export async function processExpiredOrders(): Promise<{ expiredCount: number }> 
           },
         });
 
-        if (result.count === 0) return; // already processed concurrently
+        if (result.count === 0) return false; // already processed concurrently
 
         // Record audit event
         await tx.orderEvent.create({
@@ -87,17 +86,24 @@ export async function processExpiredOrders(): Promise<{ expiredCount: number }> 
           });
         }
 
-        // Send expiry notification to customer
-        sendNotification({
-          orderId: order.id,
-          toPhone: order.customerPhone,
-          type: "ORDER_EXPIRED",
-          customerName: order.customerName,
-          orderCode: order.code,
-        }).catch((e) => console.error("Expiry notification error:", e));
-
-        expiredCount++;
+        return true;
       });
+
+      if (transitioned) {
+        expiredCount++;
+        // Dispatch notification OUTSIDE DB transaction and await safely for serverless reliability
+        try {
+          await sendNotification({
+            orderId: order.id,
+            toPhone: order.customerPhone,
+            type: "ORDER_EXPIRED",
+            customerName: order.customerName,
+            orderCode: order.code,
+          });
+        } catch (notifErr) {
+          console.error("Expiry notification error:", notifErr);
+        }
+      }
     } catch (e) {
       console.error(`Failed to expire order ${order.id}:`, e);
     }

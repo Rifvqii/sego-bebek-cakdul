@@ -1,23 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
 import { OrderStatus, PaymentMethod } from "@prisma/client";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 import { getTodayWibDateString } from "@/lib/time";
+import { parseDateParam } from "@/lib/validation";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const { searchParams } = new URL(req.url);
-    const date = searchParams.get("date") || getTodayWibDateString();
+    const date = parseDateParam(searchParams.get("date"), getTodayWibDateString());
 
-    // Fetch all orders for this date
     const orders = await prisma.order.findMany({
       where: { codeDate: date },
       include: { items: true },

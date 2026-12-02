@@ -1,15 +1,10 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 
 export async function GET() {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const categories = await prisma.category.findMany({

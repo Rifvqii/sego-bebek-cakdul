@@ -214,7 +214,6 @@ export default function BuyerMenuPage() {
                 {cat.items.map((item) => {
                   const qty = getCartQty(item.id);
                   const isOutOfStock = item.isOutOfStock;
-                  const canOrder = storeStatus?.isOpen && !isOutOfStock;
 
                   return (
                     <div

@@ -42,17 +42,32 @@ describe("Notification Service & Templates (Indonesian)", () => {
     expect(msg).toContain("Rp 35.000");
   });
 
-  it("formats ORDER_READY with pickup announcement", () => {
-    const msg = buildNotificationMessage({
+  it("formats ORDER_READY with pickup announcement and cash reminder for CASH orders", () => {
+    const qrisMsg = buildNotificationMessage({
       toPhone: "6281234567890",
       type: "ORDER_READY",
+      paymentMethod: "QRIS",
       customerName: "Rudi",
       orderCode: "A-0003",
+      totalAmount: 35000,
     });
 
-    expect(msg).toContain("Rudi");
-    expect(msg).toContain("#A-0003");
-    expect(msg).toContain("SIAP DIAMBIL");
+    expect(qrisMsg).toContain("Rudi");
+    expect(qrisMsg).toContain("#A-0003");
+    expect(qrisMsg).toContain("SIAP DIAMBIL");
+    expect(qrisMsg).not.toContain("Siapkan pembayaran tunai");
+
+    const cashMsg = buildNotificationMessage({
+      toPhone: "6281234567890",
+      type: "ORDER_READY",
+      paymentMethod: "CASH",
+      customerName: "Rudi",
+      orderCode: "A-0004",
+      totalAmount: 35000,
+    });
+
+    expect(cashMsg).toContain("Siapkan pembayaran tunai");
+    expect(cashMsg).toContain("Rp 35.000");
   });
 
   it("formats CASH_OTP with 6-digit code", () => {

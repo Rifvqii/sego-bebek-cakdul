@@ -1,7 +1,7 @@
 import prisma from "@/lib/db";
 import { PaymentMethod, OrderStatus } from "@prisma/client";
 import { normalizePhone } from "@/lib/format";
-import { getTodayWibDateString, TIMEZONE_WIB } from "@/lib/time";
+import { getTodayWibDateString } from "@/lib/time";
 import { getStoreSettings } from "@/lib/store";
 import { nanoid } from "nanoid";
 import { addMinutes } from "date-fns";
@@ -50,6 +50,13 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
     throw new Error("Nomor WhatsApp tidak valid (format: 08... atau 62...)");
   }
 
+  if (
+    payload.paymentMethod !== PaymentMethod.QRIS &&
+    payload.paymentMethod !== PaymentMethod.CASH
+  ) {
+    throw new Error("Metode pembayaran tidak valid");
+  }
+
   if (!payload.items || payload.items.length === 0) {
     throw new Error("Keranjang pesanan masih kosong");
   }
@@ -59,6 +66,29 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
     throw new Error("Slot waktu ambil tidak valid");
   }
 
+  // Merge duplicate menuItemId entries so stock validation cannot be bypassed by splitting rows
+  const mergedInputMap = new Map<string, { menuItemId: string; qty: number; note: string | null }>();
+  for (const input of payload.items) {
+    if (!Number.isInteger(input.qty) || input.qty <= 0 || input.qty > 100) {
+      throw new Error("Jumlah pesanan harus bilangan bulat antara 1 sampai 100 porsi");
+    }
+    const existing = mergedInputMap.get(input.menuItemId);
+    const trimmedNote = input.note?.trim() || null;
+    if (existing) {
+      existing.qty += input.qty;
+      if (trimmedNote) {
+        existing.note = existing.note ? `${existing.note}; ${trimmedNote}` : trimmedNote;
+      }
+    } else {
+      mergedInputMap.set(input.menuItemId, {
+        menuItemId: input.menuItemId,
+        qty: input.qty,
+        note: trimmedNote,
+      });
+    }
+  }
+  const normalizedItems = Array.from(mergedInputMap.values());
+
   // 2. Fetch Store Settings
   const settings = await getStoreSettings();
   if (!settings.isOpenManual) {
@@ -66,8 +96,7 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
   }
 
   // 3. Server-side Menu & Price Recalculation
-  const itemIds = payload.items.map((i) => i.menuItemId);
-  const uniqueItemIds = Array.from(new Set(itemIds));
+  const uniqueItemIds = normalizedItems.map((i) => i.menuItemId);
   const menuItems = await prisma.menuItem.findMany({
     where: {
       id: { in: uniqueItemIds },
@@ -91,11 +120,7 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
     stock: number | null;
   }[] = [];
 
-  for (const input of payload.items) {
-    if (input.qty <= 0) {
-      throw new Error("Jumlah pesanan minimal 1 porsi");
-    }
-
+  for (const input of normalizedItems) {
     const m = menuItemMap.get(input.menuItemId);
     if (!m) {
       throw new Error("Menu tidak ditemukan");
@@ -111,12 +136,12 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
       nameSnap: m.name,
       priceSnap: m.price,
       qty: input.qty,
-      note: input.note?.trim() || null,
+      note: input.note,
       stock: m.stock,
     });
   }
 
-  // 4. Payment Method & Anti-Abuse Checks
+  // 4. Payment Method & Anti-Abuse Pre-Checks
   const isCash = payload.paymentMethod === PaymentMethod.CASH;
 
   if (isCash) {
@@ -130,7 +155,6 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
       );
     }
 
-    // Check if phone is blacklisted from cash
     const flag = await prisma.customerFlag.findUnique({
       where: { phone: normalizedPhone },
     });
@@ -138,24 +162,6 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
       throw new Error("Untuk pesanan ini, mohon gunakan pembayaran QRIS.");
     }
 
-    // Check active cash orders for this phone
-    const activeCashCount = await prisma.order.count({
-      where: {
-        customerPhone: normalizedPhone,
-        paymentMethod: PaymentMethod.CASH,
-        status: {
-          in: [OrderStatus.ORDERED, OrderStatus.PREPARING, OrderStatus.READY],
-        },
-      },
-    });
-
-    if (activeCashCount >= settings.cashMaxActivePerPhone) {
-      throw new Error(
-        `Nomor WhatsApp Anda masih memiliki pesanan tunai yang sedang diproses. Mohon selesaikan pengambilan pesanan sebelumnya terlebih dahulu.`
-      );
-    }
-
-    // Check optional OTP verification requirement
     if (settings.requireOtpForCash) {
       const isVerified = await isPhoneOtpVerifiedRecently(normalizedPhone);
       if (!isVerified) {
@@ -166,7 +172,7 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
     }
   }
 
-  // 5. Execute Atomic Transaction with Deadlock Retry
+  // 5. Execute Atomic Transaction with Deadlock & Unique-Key Collision Retry
   const maxRetries = 3;
   let attempt = 0;
 
@@ -175,6 +181,25 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
     try {
       const created = await prisma.$transaction(
         async (tx) => {
+          // Verify active cash orders inside transaction to avoid parallel race condition
+          if (isCash) {
+            const activeCashCount = await tx.order.count({
+              where: {
+                customerPhone: normalizedPhone,
+                paymentMethod: PaymentMethod.CASH,
+                status: {
+                  in: [OrderStatus.ORDERED, OrderStatus.PREPARING, OrderStatus.READY],
+                },
+              },
+            });
+
+            if (activeCashCount >= settings.cashMaxActivePerPhone) {
+              throw new Error(
+                "Nomor WhatsApp Anda masih memiliki pesanan tunai yang sedang diproses. Mohon selesaikan pengambilan pesanan sebelumnya terlebih dahulu."
+              );
+            }
+          }
+
           // A. Slot Reservation (PostgreSQL atomic upsert-if-not-exists)
           await tx.$executeRaw`
             INSERT INTO "SlotUsage" ("slotStart", "activeCount", "cashCount")
@@ -242,15 +267,14 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
             initialStatus = OrderStatus.PENDING_PAYMENT;
             expiresAt = addMinutes(new Date(), settings.qrisPayWindowMinutes);
 
-            // Find unique amount key that doesn't collide
             let foundKey = false;
             for (let codeAttempt = 0; codeAttempt < 20; codeAttempt++) {
               uniqueCode = Math.floor(Math.random() * 99) + 1; // 1 - 99
               totalAmount = subtotal + uniqueCode;
 
-              // Check if pendingAmountKey already taken
               const existingWithKey = await tx.order.findUnique({
                 where: { pendingAmountKey: totalAmount },
+                select: { id: true },
               });
 
               if (!existingWithKey) {
@@ -322,23 +346,28 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
         }
       );
 
-      // Non-blocking notification dispatch
-      const appUrl = process.env.APP_BASE_URL || "http://localhost:3000";
+      // Await notification safely so Vercel Serverless doesn't terminate before dispatch finishes
+      const appUrl = (process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/$/, "");
       const trackingUrl = isCash
         ? `${appUrl}/pesanan/${created.token}`
         : `${appUrl}/bayar/${created.token}`;
 
-      sendNotification({
-        orderId: created.orderId,
-        toPhone: normalizedPhone,
-        type: isCash ? "ORDER_CREATED_CASH" : "ORDER_CREATED_QRIS",
-        customerName: payload.customerName.trim(),
-        orderCode: created.code,
-        pickupSlot: pickupSlot,
-        totalAmount: created.totalAmount,
-        uniqueCode: isCash ? undefined : created.uniqueCode,
-        trackingUrl,
-      }).catch((e) => console.error("Notification dispatch error:", e));
+      try {
+        await sendNotification({
+          orderId: created.orderId,
+          toPhone: normalizedPhone,
+          type: isCash ? "ORDER_CREATED_CASH" : "ORDER_CREATED_QRIS",
+          paymentMethod: created.paymentMethod,
+          customerName,
+          orderCode: created.code,
+          pickupSlot,
+          totalAmount: created.totalAmount,
+          uniqueCode: isCash ? undefined : created.uniqueCode,
+          trackingUrl,
+        });
+      } catch (notifErr) {
+        console.error("Notification dispatch error:", notifErr);
+      }
 
       return {
         orderId: created.orderId,
@@ -349,19 +378,25 @@ export async function checkoutOrder(payload: CheckoutPayload): Promise<CheckoutR
         totalAmount: created.totalAmount,
         expiresAt: created.expiresAt,
       };
-    } catch (err: any) {
-      const msg = String(err?.message || "").toLowerCase();
-      const pgCode = err?.meta?.code;
-      const isDeadlock =
-        err?.code === "P2034" ||
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string; meta?: { code?: string; target?: unknown } };
+      const msg = String(e?.message || "").toLowerCase();
+      const pgCode = e?.meta?.code;
+      const targetStr = JSON.stringify(e?.meta?.target ?? "");
+
+      const isPendingKeyCollision =
+        e?.code === "P2002" && targetStr.includes("pendingAmountKey");
+
+      const isRetryableConcurrency =
+        isPendingKeyCollision ||
+        e?.code === "P2034" ||
         pgCode === "40P01" ||
         pgCode === "40001" ||
         msg.includes("deadlock") ||
         msg.includes("serialization") ||
         msg.includes("lock wait timeout");
 
-      if (isDeadlock && attempt < maxRetries) {
-        // Backoff and retry
+      if (isRetryableConcurrency && attempt < maxRetries) {
         await new Promise((res) => setTimeout(res, 50 + Math.random() * 100));
         continue;
       }

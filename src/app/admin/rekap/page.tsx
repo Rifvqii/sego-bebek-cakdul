@@ -6,17 +6,12 @@ import AdminNav from "@/components/admin/AdminNav";
 import { formatRupiah } from "@/lib/format";
 import { getTodayWibDateString, formatWibTime } from "@/lib/time";
 import {
-  Calendar,
   Download,
-  DollarSign,
   QrCode,
   Banknote,
   CheckCircle,
-  XCircle,
-  Clock,
   TrendingUp,
   Loader2,
-  Flame,
 } from "lucide-react";
 
 interface ReportSummary {

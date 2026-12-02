@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
-import { OrderStatus } from "@prisma/client";
 import { processExpiredOrders } from "@/lib/services/expiryService";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(
   _req: NextRequest,
@@ -37,7 +38,6 @@ export async function GET(
       );
     }
 
-    // Fetch store contact & maps for buyer
     const settings = await prisma.storeSettings.findUnique({
       where: { id: 1 },
       select: {

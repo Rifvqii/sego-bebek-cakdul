@@ -2,6 +2,8 @@ import prisma from "@/lib/db";
 import { formatRupiah } from "@/lib/format";
 import { formatWibTime } from "@/lib/time";
 
+const EXTERNAL_PROVIDER_TIMEOUT_MS = 10_000;
+
 export type NotificationType =
   | "ORDER_CREATED_QRIS"
   | "PAYMENT_CONFIRMED"
@@ -15,6 +17,7 @@ export interface NotificationPayload {
   orderId?: string;
   toPhone: string;
   type: NotificationType;
+  paymentMethod?: "QRIS" | "CASH";
   customerName?: string;
   orderCode?: string;
   pickupSlot?: string | Date;
@@ -49,6 +52,7 @@ export function buildNotificationMessage(payload: NotificationPayload): string {
     customerName = "Pelanggan",
     orderCode = "",
     type,
+    paymentMethod,
     pickupSlot,
     totalAmount,
     uniqueCode,
@@ -100,7 +104,7 @@ export function buildNotificationMessage(payload: NotificationPayload): string {
       return (
         `🎉 Halo ${customerName}, pesanan *#${orderCode}* sudah *SIAP DIAMBIL*!\n\n` +
         `Silakan menuju outlet *Sego Bebek Cak Dul* dan tunjukkan kode pesanan *#${orderCode}* kepada kasir.\n` +
-        (totalAmount && payload.type === "ORDER_CREATED_CASH"
+        (totalAmount && paymentMethod === "CASH"
           ? `Siapkan pembayaran tunai: *${totalStr}*\n\n`
           : `\n`) +
         `Terima kasih sudah memesan!`
@@ -135,7 +139,7 @@ export function generateWhatsAppLink(phone: string, message: string): string {
 }
 
 /**
- * Default Mock Provider: records to database Notification table and console log
+ * Default Mock Provider: records to database Notification table and logs safely in non-production
  */
 export class MockNotificationProvider implements INotificationProvider {
   name = "mock";
@@ -148,14 +152,16 @@ export class MockNotificationProvider implements INotificationProvider {
           orderId: payload.orderId || null,
           toPhone: payload.toPhone,
           type: payload.type,
-          message,
+          // Avoid persisting plaintext OTP codes in Notification logs
+          message: payload.type === "CASH_OTP" ? "[OTP MESSAGE REDACTED]" : message,
           provider: "mock",
           status: "SENT",
         },
       });
 
-      console.log(`[Notification MOCK] To: ${payload.toPhone} | Type: ${payload.type}`);
-      console.log(`Message: \n${message}\n---`);
+      if (process.env.NODE_ENV !== "production") {
+        console.log(`[Notification MOCK] To: ${payload.toPhone} | Type: ${payload.type}`);
+      }
 
       return {
         success: true,
@@ -164,14 +170,15 @@ export class MockNotificationProvider implements INotificationProvider {
         message,
         waLink,
       };
-    } catch (error: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Unknown error";
       console.error("Failed to record mock notification:", error);
       return {
         success: false,
         provider: "mock",
         message,
         waLink,
-        error: error.message,
+        error: errMsg,
       };
     }
   }
@@ -191,7 +198,7 @@ export class WaLinkNotificationProvider implements INotificationProvider {
           orderId: payload.orderId || null,
           toPhone: payload.toPhone,
           type: payload.type,
-          message,
+          message: payload.type === "CASH_OTP" ? "[OTP MESSAGE REDACTED]" : message,
           provider: "wa-link",
           status: "READY_TO_SEND",
         },
@@ -204,13 +211,14 @@ export class WaLinkNotificationProvider implements INotificationProvider {
         message,
         waLink,
       };
-    } catch (error: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Unknown error";
       return {
         success: false,
         provider: "wa-link",
         message,
         waLink,
-        error: error.message,
+        error: errMsg,
       };
     }
   }
@@ -243,9 +251,10 @@ export class FonnteNotificationProvider implements INotificationProvider {
           target: payload.toPhone,
           message,
         }),
+        signal: AbortSignal.timeout(EXTERNAL_PROVIDER_TIMEOUT_MS),
       });
 
-      const resJson = await response.json();
+      const resJson = await response.json().catch(() => ({}));
       const isSuccess = response.ok && resJson.status === true;
 
       const record = await prisma.notification.create({
@@ -253,7 +262,7 @@ export class FonnteNotificationProvider implements INotificationProvider {
           orderId: payload.orderId || null,
           toPhone: payload.toPhone,
           type: payload.type,
-          message,
+          message: payload.type === "CASH_OTP" ? "[OTP MESSAGE REDACTED]" : message,
           provider: "fonnte",
           status: isSuccess ? "SENT" : "FAILED",
         },
@@ -267,14 +276,15 @@ export class FonnteNotificationProvider implements INotificationProvider {
         message,
         waLink,
       };
-    } catch (error: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Unknown error";
       console.error("[Fonnte] Failed to send:", error);
       return {
         success: false,
         provider: "fonnte",
         message,
         waLink,
-        error: error.message,
+        error: errMsg,
       };
     }
   }
@@ -312,9 +322,10 @@ export class WhatsAppCloudApiProvider implements INotificationProvider {
           type: "text",
           text: { body: message },
         }),
+        signal: AbortSignal.timeout(EXTERNAL_PROVIDER_TIMEOUT_MS),
       });
 
-      const resJson = await response.json();
+      const resJson = await response.json().catch(() => ({}));
       const isSuccess = response.ok && !!resJson.messages?.[0]?.id;
 
       const record = await prisma.notification.create({
@@ -322,7 +333,7 @@ export class WhatsAppCloudApiProvider implements INotificationProvider {
           orderId: payload.orderId || null,
           toPhone: payload.toPhone,
           type: payload.type,
-          message,
+          message: payload.type === "CASH_OTP" ? "[OTP MESSAGE REDACTED]" : message,
           provider: "whatsapp-cloud",
           status: isSuccess ? "SENT" : "FAILED",
         },
@@ -336,14 +347,15 @@ export class WhatsAppCloudApiProvider implements INotificationProvider {
         message,
         waLink,
       };
-    } catch (error: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Unknown error";
       console.error("[WhatsAppCloud] Failed to send:", error);
       return {
         success: false,
         provider: "whatsapp-cloud",
         message,
         waLink,
-        error: error.message,
+        error: errMsg,
       };
     }
   }
@@ -353,7 +365,12 @@ export class WhatsAppCloudApiProvider implements INotificationProvider {
  * Factory to get active notification provider based on environment or parameter
  */
 export function getNotificationProvider(providerType?: string): INotificationProvider {
-  const selected = (providerType || process.env.NOTIFICATION_PROVIDER || process.env.WA_PROVIDER || "mock").toLowerCase();
+  const selected = (
+    providerType ||
+    process.env.NOTIFICATION_PROVIDER ||
+    process.env.WA_PROVIDER ||
+    "mock"
+  ).toLowerCase();
 
   switch (selected) {
     case "wa-link":

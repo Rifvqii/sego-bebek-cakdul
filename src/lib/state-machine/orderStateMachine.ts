@@ -1,4 +1,4 @@
-import { OrderStatus, PaymentMethod, PrismaClient } from "@prisma/client";
+import { OrderStatus, PaymentMethod, Prisma, PrismaClient } from "@prisma/client";
 
 export type StatusActor = "customer" | "system" | string; // string can be admin ID
 
@@ -33,19 +33,10 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
     OrderStatus.PAID,
     OrderStatus.EXPIRED,
   ],
-  [OrderStatus.PAID]: [
-    OrderStatus.PREPARING,
-  ],
-  [OrderStatus.ORDERED]: [
-    OrderStatus.PREPARING,
-  ],
-  [OrderStatus.PREPARING]: [
-    OrderStatus.READY,
-  ],
-  [OrderStatus.READY]: [
-    OrderStatus.COMPLETED,
-    OrderStatus.NO_SHOW,
-  ],
+  [OrderStatus.PAID]: [OrderStatus.PREPARING],
+  [OrderStatus.ORDERED]: [OrderStatus.PREPARING],
+  [OrderStatus.PREPARING]: [OrderStatus.READY],
+  [OrderStatus.READY]: [OrderStatus.COMPLETED, OrderStatus.NO_SHOW],
   [OrderStatus.COMPLETED]: [],
   [OrderStatus.EXPIRED]: [],
   [OrderStatus.NO_SHOW]: [],
@@ -62,11 +53,11 @@ export interface TransitionOptions {
   nextStatus: OrderStatus;
   actor: StatusActor;
   note?: string;
-  extraData?: Record<string, any>;
+  extraData?: Prisma.OrderUpdateManyMutationInput;
 }
 
 /**
- * Single source of truth for all order status transitions
+ * Single source of truth for all order status transitions.
  * Guarantees atomic conditional updates, event recording, and side effects.
  */
 export async function transitionOrder(
@@ -94,7 +85,7 @@ export async function transitionOrder(
   }
 
   // Prepare extra data updates based on target status
-  const updates: Record<string, any> = {
+  const updates: Prisma.OrderUpdateManyMutationInput = {
     status: nextStatus,
     ...extraData,
   };
@@ -102,19 +93,15 @@ export async function transitionOrder(
   if (nextStatus === OrderStatus.PAID) {
     updates.validatedAt = extraData.validatedAt || new Date();
     updates.validatedById = extraData.validatedById || actor;
-    updates.pendingAmountKey = null; // release unique amount key
-  } else if (nextStatus === OrderStatus.PREPARING) {
-    // Starting kitchen prep
-  } else if (nextStatus === OrderStatus.READY) {
-    updates.readyAt = new Date();
-  } else if (nextStatus === OrderStatus.COMPLETED) {
-    updates.completedAt = new Date();
-    if (order.paymentMethod === PaymentMethod.CASH && !order.cashReceivedAt) {
-      updates.cashReceivedAt = new Date();
-    }
-  } else if (nextStatus === OrderStatus.EXPIRED) {
     updates.pendingAmountKey = null;
-  } else if (nextStatus === OrderStatus.NO_SHOW) {
+  } else if (nextStatus === OrderStatus.READY) {
+    updates.readyAt = extraData.readyAt || new Date();
+  } else if (nextStatus === OrderStatus.COMPLETED) {
+    updates.completedAt = extraData.completedAt || new Date();
+    if (order.paymentMethod === PaymentMethod.CASH && !order.cashReceivedAt) {
+      updates.cashReceivedAt = extraData.cashReceivedAt || new Date();
+    }
+  } else if (nextStatus === OrderStatus.EXPIRED || nextStatus === OrderStatus.NO_SHOW) {
     updates.pendingAmountKey = null;
   }
 
@@ -142,15 +129,12 @@ export async function transitionOrder(
     },
   });
 
-  // 3. Side Effects: Slot release & stock restoration
-  // If moving to COMPLETED, EXPIRED, or NO_SHOW -> release slot
+  // 3. Side Effects: Slot release (guard both activeCount and cashCount against going negative)
   if (
     nextStatus === OrderStatus.COMPLETED ||
     nextStatus === OrderStatus.EXPIRED ||
     nextStatus === OrderStatus.NO_SHOW
   ) {
-    const isCash = order.paymentMethod === PaymentMethod.CASH;
-
     await tx.slotUsage.updateMany({
       where: {
         slotStart: order.pickupSlot,
@@ -158,9 +142,20 @@ export async function transitionOrder(
       },
       data: {
         activeCount: { decrement: 1 },
-        ...(isCash ? { cashCount: { decrement: 1 } } : {}),
       },
     });
+
+    if (order.paymentMethod === PaymentMethod.CASH) {
+      await tx.slotUsage.updateMany({
+        where: {
+          slotStart: order.pickupSlot,
+          cashCount: { gt: 0 },
+        },
+        data: {
+          cashCount: { decrement: 1 },
+        },
+      });
+    }
   }
 
   // If moving to EXPIRED -> restore stock

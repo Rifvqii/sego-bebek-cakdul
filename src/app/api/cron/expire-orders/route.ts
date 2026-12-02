@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { processExpiredOrders } from "@/lib/services/expiryService";
+import { timingSafeCompare } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
 async function handleExpireOrders(req: NextRequest) {
   try {
-    const authHeader = req.headers.get("authorization");
-    const cronSecret = process.env.CRON_SECRET;
+    const authHeader = req.headers.get("authorization") || "";
+    const cronSecret = process.env.CRON_SECRET?.trim();
 
     if (!cronSecret) {
       console.error("[CRON] CRON_SECRET is not configured in environment variables.");
@@ -17,7 +18,7 @@ async function handleExpireOrders(req: NextRequest) {
     }
 
     const expectedHeader = `Bearer ${cronSecret}`;
-    if (!authHeader || authHeader !== expectedHeader) {
+    if (!timingSafeCompare(authHeader, expectedHeader)) {
       return NextResponse.json(
         { error: { code: "UNAUTHORIZED", message: "Token otorisasi cron tidak valid" } },
         { status: 401 }
@@ -31,10 +32,10 @@ async function handleExpireOrders(req: NextRequest) {
       expired: result.expiredCount,
       timestamp: new Date().toISOString(),
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("[CRON] Error executing expire-orders:", error);
     return NextResponse.json(
-      { error: { code: "CRON_FAILED", message: error.message || "Gagal memproses kedaluwarsa pesanan" } },
+      { error: { code: "CRON_FAILED", message: "Gagal memproses kedaluwarsa pesanan" } },
       { status: 500 }
     );
   }

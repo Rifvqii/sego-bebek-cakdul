@@ -12,10 +12,8 @@ import {
   Copy,
   Check,
   Loader2,
-  HelpCircle,
   ShieldAlert,
   ArrowRight,
-  ExternalLink,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/format";
 
@@ -93,9 +91,18 @@ export default function QrisPaymentPage() {
 
   useEffect(() => {
     fetchOrder();
-    const interval = setInterval(fetchOrder, 4000);
-    return () => clearInterval(interval);
   }, [token]);
+
+  useEffect(() => {
+    if (order?.status === "EXPIRED") {
+      return;
+    }
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchOrder();
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [token, order?.status]);
 
   // Countdown timer calculation
   useEffect(() => {

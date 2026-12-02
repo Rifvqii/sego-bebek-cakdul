@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { formatRupiah, normalizePhone } from "@/lib/format";
-import { getTodayWibDateString, formatWibTime, TIMEZONE_WIB } from "@/lib/time";
+import { getTodayWibDateString, formatWibTime } from "@/lib/time";
 
 describe("Formatting and Normalization Utilities", () => {
   it("formats currency to integer rupiah format without decimals", () => {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
 import { OrderStatus } from "@prisma/client";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 import { transitionOrder } from "@/lib/state-machine/orderStateMachine";
 import { sendNotification } from "@/lib/services/notificationService";
 
@@ -9,13 +9,8 @@ export async function POST(
   _req: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { session, errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const { id } = params;
@@ -35,7 +30,8 @@ export async function POST(
         {
           error: {
             code: "INVALID_STATE",
-            message: `Hanya pesanan yang sedang diproses yang dapat ditandai Siap Diambil.`,
+            message:
+              "Hanya pesanan yang sedang diproses yang dapat ditandai Siap Diambil.",
           },
         },
         { status: 400 }
@@ -56,11 +52,11 @@ export async function POST(
       });
     });
 
-    // Send ready notification (recorded to log and database)
     const notif = await sendNotification({
       orderId: order.id,
       toPhone: order.customerPhone,
       type: "ORDER_READY",
+      paymentMethod: order.paymentMethod,
       customerName: order.customerName,
       orderCode: order.code,
       totalAmount: order.totalAmount,
@@ -72,13 +68,17 @@ export async function POST(
       readyAt: now.toISOString(),
       waLink: notif.waLink,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error setting order ready:", error);
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : "Gagal menandai pesanan siap diambil";
     return NextResponse.json(
       {
         error: {
           code: "ACTION_FAILED",
-          message: error.message || "Gagal menandai pesanan siap diambil",
+          message,
         },
       },
       { status: 400 }

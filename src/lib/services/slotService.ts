@@ -1,7 +1,7 @@
 import prisma from "@/lib/db";
 import { getStoreSettings } from "@/lib/store";
 import { getNowWib, createWibDate, TIMEZONE_WIB } from "@/lib/time";
-import { format, addMinutes, isBefore, isAfter, parse } from "date-fns";
+import { format, addMinutes, isBefore } from "date-fns";
 import { toZonedTime } from "date-fns-tz";
 
 export interface TimeSlot {
@@ -39,6 +39,7 @@ export async function getTodaySlots(): Promise<SlotsResponse> {
 
   const [openHour, openMinute] = settings.openTime.split(":").map(Number);
   const [closeHour, closeMinute] = settings.closeTime.split(":").map(Number);
+  const safeIntervalMinutes = Math.max(5, settings.slotIntervalMinutes || 15);
 
   // Minimum lead time: slots must be at least now + minLeadMinutes
   const earliestAllowedTime = addMinutes(nowWib, settings.minLeadMinutes);
@@ -62,7 +63,7 @@ export async function getTodaySlots(): Promise<SlotsResponse> {
       label,
     });
 
-    currentSlotWib = addMinutes(currentSlotWib, settings.slotIntervalMinutes);
+    currentSlotWib = addMinutes(currentSlotWib, safeIntervalMinutes);
   }
 
   // Fetch slot usages for today from DB
@@ -122,7 +123,7 @@ export async function getTodaySlots(): Promise<SlotsResponse> {
       ? "Pilih slot waktu ambil yang Anda inginkan."
       : "Toko sedang tutup sementara.",
     slots,
-    slotIntervalMinutes: settings.slotIntervalMinutes,
+    slotIntervalMinutes: safeIntervalMinutes,
     minLeadMinutes: settings.minLeadMinutes,
     pickupToleranceMinutes: settings.pickupToleranceMinutes,
   };

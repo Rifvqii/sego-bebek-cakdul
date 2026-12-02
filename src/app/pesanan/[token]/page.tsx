@@ -11,15 +11,13 @@ import {
   MessageCircle,
   Navigation,
   Loader2,
-  AlertCircle,
   XCircle,
   Flame,
   ChefHat,
   ShoppingBag,
-  Info,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/format";
-import { formatWibDateTime, formatWibTime } from "@/lib/time";
+import { formatWibTime } from "@/lib/time";
 
 interface OrderItem {
   id: string;
@@ -58,13 +56,7 @@ interface StoreData {
   pickupToleranceMinutes: number;
 }
 
-const STATUS_STEPS = [
-  { key: "ORDERED", label: "Pesanan Diterima", icon: ShoppingBag },
-  { key: "PAID", label: "Tervalidasi", icon: CheckCircle },
-  { key: "PREPARING", label: "Sedang Dimasak", icon: ChefHat },
-  { key: "READY", label: "Siap Diambil", icon: Flame },
-  { key: "COMPLETED", label: "Selesai", icon: CheckCircle },
-];
+const TERMINAL_STATUSES = new Set(["COMPLETED", "EXPIRED", "NO_SHOW"]);
 
 export default function OrderTrackingPage() {
   const params = useParams();
@@ -101,9 +93,18 @@ export default function OrderTrackingPage() {
 
   useEffect(() => {
     fetchOrder();
-    const interval = setInterval(fetchOrder, 5000);
-    return () => clearInterval(interval);
   }, [token]);
+
+  useEffect(() => {
+    if (order && TERMINAL_STATUSES.has(order.status)) {
+      return;
+    }
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchOrder();
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [token, order?.status]);
 
   const handleOnTheWay = async () => {
     setSendingOnTheWay(true);

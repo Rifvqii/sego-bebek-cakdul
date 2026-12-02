@@ -5,12 +5,12 @@ interface RateLimitRecord {
   resetAt: number;
 }
 
-// In-memory store for rate limiting (single-instance server)
+// In-memory store for rate limiting (per-instance fallback; use Upstash Redis for distributed Vercel limits)
 const rateLimitStore = new Map<string, RateLimitRecord>();
 
-// Cleanup stale entries every 5 minutes to prevent memory leaks
+// Cleanup stale entries every 5 minutes to prevent memory leaks without keeping Node alive
 if (typeof setInterval !== "undefined") {
-  setInterval(() => {
+  const cleanupTimer = setInterval(() => {
     const now = Date.now();
     rateLimitStore.forEach((record, key) => {
       if (record.resetAt <= now) {
@@ -18,6 +18,9 @@ if (typeof setInterval !== "undefined") {
       }
     });
   }, 5 * 60 * 1000);
+  if (typeof cleanupTimer === "object" && "unref" in cleanupTimer) {
+    cleanupTimer.unref();
+  }
 }
 
 export interface RateLimitOptions {
@@ -42,7 +45,6 @@ export function checkRateLimit(options: RateLimitOptions): RateLimitResult {
   const record = rateLimitStore.get(key);
 
   if (!record || record.resetAt <= now) {
-    // New or expired window
     rateLimitStore.set(key, {
       count: 1,
       resetAt: now + windowMs,
@@ -71,16 +73,27 @@ export function checkRateLimit(options: RateLimitOptions): RateLimitResult {
 }
 
 /**
- * Extract client IP from NextRequest
+ * Reset in-memory rate limit records (useful for unit tests)
+ */
+export function resetRateLimitStore(): void {
+  rateLimitStore.clear();
+}
+
+/**
+ * Extract client IP from NextRequest (prefer Vercel trusted headers first)
  */
 export function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
+  const vercelForwarded = req.headers.get("x-vercel-forwarded-for");
+  if (vercelForwarded) {
+    return vercelForwarded.split(",")[0].trim();
   }
   const realIp = req.headers.get("x-real-ip");
   if (realIp) {
     return realIp.trim();
+  }
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    return forwarded.split(",")[0].trim();
   }
   return "127.0.0.1";
 }
@@ -88,7 +101,10 @@ export function getClientIp(req: NextRequest): string {
 /**
  * Create a standardized 429 Too Many Requests response
  */
-export function rateLimitResponse(message = "Terlalu banyak permintaan. Silakan coba beberapa saat lagi.", retryAfterSeconds = 60) {
+export function rateLimitResponse(
+  message = "Terlalu banyak permintaan. Silakan coba beberapa saat lagi.",
+  retryAfterSeconds = 60
+) {
   return NextResponse.json(
     {
       error: {

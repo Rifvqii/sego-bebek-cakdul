@@ -14,8 +14,6 @@ import {
   AlertCircle,
   Loader2,
   Utensils,
-  Eye,
-  EyeOff,
 } from "lucide-react";
 
 interface Category {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -12,10 +12,7 @@ import {
   AlertCircle,
   Loader2,
   ShieldCheck,
-  Calendar,
-  Phone,
   User,
-  FileText,
 } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { formatRupiah, normalizePhone } from "@/lib/format";
@@ -61,6 +58,7 @@ export default function CheckoutPage() {
   const [loadingSlots, setLoadingSlots] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const orderSubmittedRef = useRef(false);
 
   // OTP Verification state for Cash orders
   const [otpSent, setOtpSent] = useState(false);
@@ -187,12 +185,26 @@ export default function CheckoutPage() {
     loadData();
   }, []);
 
-  // Redirect if cart empty after loaded
+  // Redirect if cart empty after loaded (skip when navigating after successful checkout)
   useEffect(() => {
-    if (isLoaded && items.length === 0) {
+    if (isLoaded && items.length === 0 && !orderSubmittedRef.current) {
       router.push("/keranjang");
     }
   }, [isLoaded, items, router]);
+
+  // Keep selected slot compatible when switching between QRIS and CASH
+  useEffect(() => {
+    if (!slotsData || !selectedSlotIso) return;
+    const current = slotsData.slots.find((s) => s.slotStartIso === selectedSlotIso);
+    const isStillValid =
+      current && (paymentMethod === "QRIS" ? current.availableForQris : current.availableForCash);
+    if (!isStillValid) {
+      const nextValid = slotsData.slots.find((s) =>
+        paymentMethod === "QRIS" ? s.availableForQris : s.availableForCash
+      );
+      setSelectedSlotIso(nextValid ? nextValid.slotStartIso : "");
+    }
+  }, [paymentMethod, slotsData, selectedSlotIso]);
 
   const cashMaxAmount = storeSettings?.cashMaxAmount || 100000;
   const isCashAmountExceeded = subtotal > cashMaxAmount;
@@ -259,7 +271,8 @@ export default function CheckoutPage() {
         return;
       }
 
-      // Success: clear cart and redirect
+      // Success: prevent empty-cart redirect race, clear cart, and navigate
+      orderSubmittedRef.current = true;
       clearCart();
       if (data.order.paymentMethod === "QRIS") {
         router.push(`/bayar/${data.order.token}`);

@@ -14,10 +14,7 @@ import {
   Store,
   QrCode,
   Banknote,
-  ShieldAlert,
   FileText,
-  MapPin,
-  Phone,
 } from "lucide-react";
 
 interface SettingsData {

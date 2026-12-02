@@ -5,9 +5,13 @@ import prisma from "@/lib/db";
 import { getSession } from "@/lib/session";
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rateLimit";
 
+// Dummy bcrypt hash used when email is not found to equalize login response timing
+const DUMMY_BCRYPT_HASH =
+  "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
 const loginSchema = z.object({
-  email: z.string().email("Format email tidak valid"),
-  password: z.string().min(1, "Kata sandi wajib diisi"),
+  email: z.string().email("Format email tidak valid").max(150),
+  password: z.string().min(1, "Kata sandi wajib diisi").max(128),
 });
 
 export async function POST(req: NextRequest) {
@@ -15,18 +19,19 @@ export async function POST(req: NextRequest) {
     const ip = getClientIp(req);
 
     // Rate limit login attempts: max 10/min per IP
-    const limitResult = checkRateLimit({
+    const ipLimit = checkRateLimit({
       key: `login:ip:${ip}`,
       limit: 10,
       windowMs: 60 * 1000,
     });
-    if (!limitResult.allowed) {
+    if (!ipLimit.allowed) {
       return rateLimitResponse(
         "Terlalu banyak percobaan masuk dari IP ini. Silakan tunggu 1 menit sebelum mencoba kembali.",
-        limitResult.resetInSeconds
+        ipLimit.resetInSeconds
       );
     }
-    const body = await req.json();
+
+    const body = await req.json().catch(() => null);
     const parsed = loginSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -42,24 +47,28 @@ export async function POST(req: NextRequest) {
     }
 
     const email = parsed.data.email.toLowerCase().trim();
+
+    // Secondary rate limit per email account: max 10/5min
+    const emailLimit = checkRateLimit({
+      key: `login:email:${email}`,
+      limit: 10,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!emailLimit.allowed) {
+      return rateLimitResponse(
+        "Terlalu banyak percobaan masuk untuk akun ini. Silakan tunggu beberapa menit.",
+        emailLimit.resetInSeconds
+      );
+    }
+
     const user = await prisma.user.findUnique({
       where: { email },
     });
 
-    if (!user) {
-      return NextResponse.json(
-        {
-          error: {
-            code: "AUTH_FAILED",
-            message: "Email atau kata sandi salah",
-          },
-        },
-        { status: 401 }
-      );
-    }
+    const hashToCompare = user ? user.passwordHash : DUMMY_BCRYPT_HASH;
+    const isMatch = await bcrypt.compare(parsed.data.password, hashToCompare);
 
-    const isMatch = await bcrypt.compare(parsed.data.password, user.passwordHash);
-    if (!isMatch) {
+    if (!user || !isMatch) {
       return NextResponse.json(
         {
           error: {

@@ -1,22 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 import { saveUploadedFile } from "@/lib/upload";
 import prisma from "@/lib/db";
 
 export async function POST(req: NextRequest) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const formData = await req.formData();
-    const file = formData.get("file") as File | null;
+    const file = formData.get("file");
 
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json(
         { error: { code: "VALIDATION_ERROR", message: "Berkas QRIS tidak ditemukan" } },
         { status: 400 }
@@ -31,13 +26,15 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ url });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error uploading QRIS image:", error);
+    const message =
+      error instanceof Error && error.message ? error.message : "Gagal mengunggah gambar QRIS";
     return NextResponse.json(
       {
         error: {
           code: "UPLOAD_ERROR",
-          message: error.message || "Gagal mengunggah gambar QRIS",
+          message,
         },
       },
       { status: 400 }

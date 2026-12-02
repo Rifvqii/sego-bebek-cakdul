@@ -1,28 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/db";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
+import { isSafeImageUrl } from "@/lib/validation";
 
 const createMenuSchema = z.object({
-  name: z.string().min(1, "Nama menu wajib diisi"),
-  categoryId: z.string().min(1, "Kategori wajib dipilih"),
-  price: z.number().int().positive("Harga harus berupa angka positif"),
-  description: z.string().optional().nullable(),
-  imageUrl: z.string().optional().nullable(),
+  name: z.string().trim().min(1, "Nama menu wajib diisi").max(150),
+  categoryId: z.string().min(1, "Kategori wajib dipilih").max(100),
+  price: z.number().int().positive("Harga harus berupa angka positif").max(100_000_000),
+  description: z.string().trim().max(1000).optional().nullable(),
+  imageUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((val) => isSafeImageUrl(val), "URL gambar tidak valid")
+    .optional()
+    .nullable(),
   isAvailable: z.boolean().default(true),
-  stock: z.number().int().nonnegative().optional().nullable(),
-  prepMinutes: z.number().int().positive().default(10),
+  stock: z.number().int().nonnegative().max(100_000).optional().nullable(),
+  prepMinutes: z.number().int().positive().max(240).default(10),
   sortOrder: z.number().int().default(0),
 });
 
 export async function GET() {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const items = await prisma.menuItem.findMany({
@@ -44,16 +46,11 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const parsed = createMenuSchema.safeParse(body);
 
     if (!parsed.success) {

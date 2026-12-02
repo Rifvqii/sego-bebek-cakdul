@@ -1,20 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
 import { OrderStatus } from "@prisma/client";
-import { getSession } from "@/lib/session";
+import { requireAdminSession } from "@/lib/session";
 import { transitionOrder } from "@/lib/state-machine/orderStateMachine";
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { session, errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     const { id } = params;
@@ -34,7 +29,8 @@ export async function POST(
         {
           error: {
             code: "INVALID_STATE",
-            message: `Hanya pesanan yang sudah Siap Diambil yang dapat ditandai Tidak Diambil (No-Show).`,
+            message:
+              "Hanya pesanan yang sudah Siap Diambil yang dapat ditandai Tidak Diambil (No-Show).",
           },
         },
         { status: 400 }
@@ -48,7 +44,7 @@ export async function POST(
     const slotMs = new Date(order.pickupSlot).getTime();
     const thresholdMs = Math.max(readyMs, slotMs) + toleranceMinutes * 60 * 1000;
 
-    const { searchParams } = new URL(_req.url);
+    const { searchParams } = new URL(req.url);
     const force = searchParams.get("force") === "true";
 
     if (!force && Date.now() < thresholdMs) {
@@ -77,13 +73,17 @@ export async function POST(
       ok: true,
       status: OrderStatus.NO_SHOW,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error setting order no-show:", error);
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : "Gagal menandai tidak diambil";
     return NextResponse.json(
       {
         error: {
           code: "ACTION_FAILED",
-          message: error.message || "Gagal menandai tidak diambil",
+          message,
         },
       },
       { status: 400 }

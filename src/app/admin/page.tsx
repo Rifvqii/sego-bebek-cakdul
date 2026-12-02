@@ -7,12 +7,8 @@ import { formatRupiah } from "@/lib/format";
 import { formatWibTime, formatWibDateFull } from "@/lib/time";
 import { playOrderAlertSound } from "@/lib/audio";
 import {
-  Clock,
   CheckCircle,
-  AlertCircle,
   AlertTriangle,
-  QrCode,
-  Banknote,
   ChefHat,
   Flame,
   Volume2,
@@ -89,16 +85,12 @@ export default function AdminDashboardPage() {
 
   const prevCountsRef = useRef(tabCounts);
 
-  // Fetch orders and counts
+  // Fetch orders and counts (redirect automatically on 401 without redundant /auth/me polling)
   const fetchOrders = async (isInitial = false) => {
     try {
-      const [authRes, ordRes] = await Promise.all([
-        fetch("/api/admin/auth/me"),
-        fetch("/api/admin/orders"),
-      ]);
+      const ordRes = await fetch("/api/admin/orders");
 
-      const authData = await authRes.json();
-      if (!authData.isLoggedIn) {
+      if (ordRes.status === 401) {
         router.push("/admin/login");
         return;
       }
@@ -109,7 +101,7 @@ export default function AdminDashboardPage() {
         if (typeof data.pickupToleranceMinutes === "number") {
           setPickupToleranceMinutes(data.pickupToleranceMinutes);
         }
-        const newCounts = data.tabCounts || tabCounts;
+        const newCounts = data.tabCounts || prevCountsRef.current;
 
         // Play chime sound if new orders need validation or are in queue
         if (soundEnabled && !isInitial) {
@@ -133,7 +125,10 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     fetchOrders(true);
-    const interval = setInterval(() => fetchOrders(false), 5000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchOrders(false);
+    }, 5000);
     return () => clearInterval(interval);
   }, [soundEnabled]);
 

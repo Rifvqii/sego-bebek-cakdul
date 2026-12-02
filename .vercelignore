@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.git
+.next
+node_modules
+backups
+tests
+markdown
+database/legacy-mysql
+public/uploads/*
+!public/uploads/.gitkeep

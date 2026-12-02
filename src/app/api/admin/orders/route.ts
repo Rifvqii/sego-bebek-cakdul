@@ -1,33 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db";
-import { OrderStatus } from "@prisma/client";
-import { getSession } from "@/lib/session";
+import { OrderStatus, Prisma } from "@prisma/client";
+import { requireAdminSession } from "@/lib/session";
 import { getTodayWibDateString } from "@/lib/time";
 import { processExpiredOrders } from "@/lib/services/expiryService";
+import { parseDateParam } from "@/lib/validation";
+
+export const dynamic = "force-dynamic";
+
+const VALID_ORDER_STATUSES = new Set<string>(Object.values(OrderStatus));
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
-  if (!session.isLoggedIn) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid" } },
-      { status: 401 }
-    );
-  }
+  const { errorResponse } = await requireAdminSession();
+  if (errorResponse) return errorResponse;
 
   try {
     // Run lazy expiry first
     await processExpiredOrders();
 
     const { searchParams } = new URL(req.url);
-    const dateParam = searchParams.get("date") || getTodayWibDateString();
+    const dateParam = parseDateParam(searchParams.get("date"), getTodayWibDateString());
     const statusParam = searchParams.get("status");
 
-    // Build filter
-    const where: any = {
+    const where: Prisma.OrderWhereInput = {
       codeDate: dateParam,
     };
 
     if (statusParam && statusParam !== "ALL") {
+      if (!VALID_ORDER_STATUSES.has(statusParam)) {
+        return NextResponse.json(
+          { error: { code: "BAD_REQUEST", message: "Parameter status pesanan tidak valid" } },
+          { status: 400 }
+        );
+      }
       where.status = statusParam as OrderStatus;
     }
 
@@ -43,7 +48,6 @@ export async function GET(req: NextRequest) {
       orderBy: [{ pickupSlot: "asc" }, { createdAt: "asc" }],
     });
 
-    // Counts for tabs today
     const [
       settings,
       pendingValidationCount,
@@ -57,7 +61,13 @@ export async function GET(req: NextRequest) {
       prisma.order.count({
         where: {
           codeDate: dateParam,
-          status: { in: [OrderStatus.PENDING_VALIDATION, OrderStatus.PENDING_PAYMENT, OrderStatus.PAYMENT_NOT_RECEIVED] },
+          status: {
+            in: [
+              OrderStatus.PENDING_VALIDATION,
+              OrderStatus.PENDING_PAYMENT,
+              OrderStatus.PAYMENT_NOT_RECEIVED,
+            ],
+          },
         },
       }),
       prisma.order.count({

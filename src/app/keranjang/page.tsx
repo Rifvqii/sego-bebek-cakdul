@@ -10,8 +10,6 @@ import {
   Minus,
   Utensils,
   ShoppingBag,
-  FileText,
-  AlertCircle,
 } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { formatRupiah } from "@/lib/format";

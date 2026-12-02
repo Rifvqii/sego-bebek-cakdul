@@ -1,7 +1,6 @@
 import prisma from "@/lib/db";
-import { getNowWib, TIMEZONE_WIB } from "@/lib/time";
-import { format, parse, set, isBefore, isAfter, subMinutes } from "date-fns";
-import { toZonedTime } from "date-fns-tz";
+import { getNowWib } from "@/lib/time";
+import { set, isBefore, isAfter, subMinutes } from "date-fns";
 
 export interface StoreStatus {
   isOpen: boolean;
@@ -59,8 +58,6 @@ export async function checkStoreOpen(): Promise<StoreStatus> {
 
   // 2. Check operational hours in WIB
   const nowWib = getNowWib();
-  const todayStr = format(nowWib, "yyyy-MM-dd");
-
   const [openHour, openMinute] = settings.openTime.split(":").map(Number);
   const [closeHour, closeMinute] = settings.closeTime.split(":").map(Number);
 

@@ -55,6 +55,11 @@ describe("Notification Service & Customer Flag Integration", () => {
     expect(notif?.toPhone).toBe("628999999999");
     expect(notif?.type).toBe("PAYMENT_CONFIRMED");
     expect(notif?.status).toBe("SENT");
+
+    // Clean up test notification record
+    if (result.notificationId) {
+      await prisma.notification.delete({ where: { id: result.notificationId } });
+    }
   });
 
   it("respects customerFlag cashBlocked on checkout", async () => {
@@ -69,5 +74,8 @@ describe("Notification Service & Customer Flag Integration", () => {
       where: { phone: blockedPhone },
     });
     expect(flag?.cashBlocked).toBe(true);
+
+    // Clean up test flag record
+    await prisma.customerFlag.deleteMany({ where: { phone: blockedPhone } });
   });
 });
