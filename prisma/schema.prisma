@@ -1,0 +1,185 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum PaymentMethod {
+  QRIS
+  CASH
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT        // QRIS: menunggu pelanggan bayar
+  PENDING_VALIDATION     // QRIS: pelanggan klik "Saya sudah bayar", menunggu validasi penjual
+  PAYMENT_NOT_RECEIVED   // QRIS: penjual menandai uang belum masuk
+  PAID                   // QRIS: tervalidasi, antre dimasak
+  ORDERED                // TUNAI: pesanan masuk, antre dimasak
+  PREPARING              // sedang dimasak
+  READY                  // siap diambil
+  COMPLETED              // sudah diserahkan (dan tunai sudah diterima)
+  EXPIRED                // QRIS tidak dibayar sampai batas waktu
+  NO_SHOW                // siap tetapi tidak diambil sampai batas toleransi
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now())
+}
+
+model Category {
+  id        String     @id @default(cuid())
+  name      String
+  sortOrder Int        @default(0)
+  items     MenuItem[]
+}
+
+model MenuItem {
+  id          String      @id @default(cuid())
+  categoryId  String
+  category    Category    @relation(fields: [categoryId], references: [id])
+  name        String
+  description String?     @db.Text
+  price       Int
+  imageUrl    String?
+  isAvailable Boolean     @default(true)
+  stock       Int?
+  prepMinutes Int         @default(10)
+  sortOrder   Int         @default(0)
+  isArchived  Boolean     @default(false)
+  orderItems  OrderItem[]
+
+  @@index([categoryId])
+}
+
+model Order {
+  id               String        @id @default(cuid())
+  code             String
+  codeDate         String
+  token            String        @unique
+  customerName     String
+  customerPhone    String
+  note             String?       @db.Text
+  paymentMethod    PaymentMethod
+  status           OrderStatus
+  subtotal         Int
+  uniqueCode       Int           @default(0)
+  totalAmount      Int
+  pendingAmountKey Int?          @unique
+  pickupSlot       DateTime
+  expiresAt        DateTime?
+  paymentProofUrl  String?
+  paidClaimedAt    DateTime?
+  validatedAt      DateTime?
+  validatedById    String?
+  cashReceivedAt   DateTime?
+  readyAt          DateTime?
+  onTheWayAt       DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime      @default(now())
+  items            OrderItem[]
+  events           OrderEvent[]
+
+  @@unique([codeDate, code])
+  @@index([status, pickupSlot])
+  @@index([customerPhone])
+  @@index([status, expiresAt])
+}
+
+model OrderItem {
+  id         String   @id @default(cuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id])
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  nameSnap   String
+  priceSnap  Int
+  qty        Int
+  note       String?
+
+  @@index([orderId])
+  @@index([menuItemId])
+}
+
+model OrderEvent {
+  id         String       @id @default(cuid())
+  orderId    String
+  order      Order        @relation(fields: [orderId], references: [id])
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  actor      String
+  note       String?
+  createdAt  DateTime     @default(now())
+
+  @@index([orderId])
+}
+
+model DailyCounter {
+  codeDate String @id
+  lastSeq  Int    @default(0)
+}
+
+model SlotUsage {
+  slotStart   DateTime @id
+  activeCount Int      @default(0)
+  cashCount   Int      @default(0)
+}
+
+model CustomerFlag {
+  phone       String   @id
+  noShowCount Int      @default(0)
+  cashBlocked Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+}
+
+model StoreSettings {
+  id                     Int     @id @default(1)
+  storeName              String  @default("Sego Bebek Cak Dul")
+  address                String?
+  mapsUrl                String?
+  contactWhatsapp        String?
+  qrisImageUrl           String?
+  isOpenManual           Boolean @default(true)
+  openTime               String  @default("09:00")
+  closeTime              String  @default("20:00")
+  slotIntervalMinutes    Int     @default(15)
+  slotCapacity           Int     @default(5)
+  minLeadMinutes         Int     @default(20)
+  lastOrderBeforeClose   Int     @default(30)
+  qrisPayWindowMinutes   Int     @default(15)
+  pickupToleranceMinutes Int     @default(30)
+  cashEnabled            Boolean @default(true)
+  cashMaxAmount          Int     @default(100000)
+  cashMaxActivePerPhone  Int     @default(1)
+  cashQuotaPerSlot       Int     @default(2)
+  cashBlockAfterNoShows  Int     @default(2)
+  requireOtpForCash      Boolean @default(false)
+  termsText              String? @db.Text
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  orderId   String?
+  toPhone   String
+  type      String
+  message   String   @db.Text
+  provider  String
+  status    String
+  createdAt DateTime @default(now())
+}
+
+model OtpCode {
+  phone      String    @id
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+}
